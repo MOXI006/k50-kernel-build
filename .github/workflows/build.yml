@@ -154,7 +154,12 @@ jobs:
           fi
           grep -q 'buildbot' out/.config && { echo "::error::config still references a buildbot path"; fail=1; } || true
           echo "=== kernel release string ==="
-          REL=$(make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease 2>/dev/null | tail -1)
+          # Read the generated file rather than parsing make(1) output: with O=
+          # the recipe also prints "Leaving directory" lines and tail -1 picks
+          # the wrong one depending on ordering.
+          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+               kernelrelease >/dev/null 2>&1 || true
+          REL=$(tr -d ' \r\n' < out/include/config/kernel.release)
           echo "  built   : $REL"
           echo "  expected: $WANT_RELEASE"
           [ "$REL" = "$WANT_RELEASE" ] || {
