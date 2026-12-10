@@ -180,12 +180,30 @@ jobs:
           fi
           [ "$fail" = "0" ] || { echo "::error::configuration check failed"; exit 1; }
 
+      - name: Add swap
+        run: |
+          # The vendor kernel is built with CONFIG_LTO_CLANG_FULL, and the final
+          # "LTO vmlinux.o" link runs clang once over the whole 47 MB object
+          # graph. That needs well over the 16 GB this runner has, and when the
+          # box runs out of memory the runner's own processes get killed (exit
+          # 143, "received a shutdown signal") instead of a clean compiler error.
+          sudo fallocate -l 16G /swapfile || \
+            sudo dd if=/dev/zero of=/swapfile bs=1M count=16384
+          sudo chmod 600 /swapfile
+          sudo mkswap -q /swapfile
+          sudo swapon /swapfile
+          sudo sysctl -q vm.swappiness=10
+          free -g
+          df -h / | tail -1
+
       - name: Build Image.gz
         run: |
           set -o pipefail
           export PATH="$PWD/clang/bin:$PATH"
           cd kernel
           echo "starting kernel build: $(date -u +%H:%M:%S)"
+          # Keep the job count moderate: the LTO link is single threaded anyway,
+          # and oversubscribing the box just makes the peak memory worse.
           make ARCH=arm64 O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
                -j"$(nproc)" Image.gz 2>&1 | tee build.log
           echo "finished: $(date -u +%H:%M:%S)"
