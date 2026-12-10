@@ -25,6 +25,11 @@ on:
         type: boolean
 
 env:
+  # Pinned to the empty string on purpose. scripts/setlocalversion only appends
+  # the trailing "+" (dirty-tree marker) when this variable is *unset*, and a
+  # "+" in the release string would make every vendor module reject the kernel
+  # on vermagic. The real local version comes from CONFIG_LOCALVERSION.
+  LOCALVERSION: ""
   KERNEL_TARBALL: https://codeload.github.com/MiCode/Xiaomi_Kernel_OpenSource/tar.gz/refs/heads/rubens-s-oss
   CLANG_REPO: https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b
   WANT_RELEASE: 5.10.66-android12-9-00001-gd262b276948e-ab8291727
@@ -119,6 +124,9 @@ jobs:
           python3 ../scripts/apply_config.py out/.config $FLAG
           echo "=== olddefconfig (resolves dependencies) ==="
           make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig 2>&1 | tail -6
+          # Belt and braces for the release string: with an empty .scmversion the
+          # scm probe yields nothing, so no "+" suffix can appear.
+          : > .scmversion
 
       - name: Verify configuration
         run: |
@@ -149,7 +157,10 @@ jobs:
           REL=$(make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease 2>/dev/null | tail -1)
           echo "  built   : $REL"
           echo "  expected: $WANT_RELEASE"
-          [ "$REL" = "$WANT_RELEASE" ] || echo "::error::version string mismatch, vendor modules will not load"
+          [ "$REL" = "$WANT_RELEASE" ] || {
+            echo "::error::kernelrelease mismatch ('$REL' != '$WANT_RELEASE') -- vendor modules will not load"
+            fail=1
+          }
           [ "$fail" = "0" ] || { echo "::error::required options missing"; exit 1; }
 
       - name: Build Image.gz
@@ -169,8 +180,16 @@ jobs:
           echo "=== kernel.release ==="
           cat out/include/config/kernel.release
           echo "=== vermagic embedded in Image ==="
-          strings out/arch/arm64/boot/Image | grep -m1 -E '^5\.10\.66' || echo "(not found)"
-          echo "=== compare against device: $WANT_RELEASE ==="
+          VM=$(strings out/arch/arm64/boot/Image | grep -m1 -E '^5\.10\.66' || true)
+          echo "  built : $VM"
+          echo "  device: $WANT_RELEASE SMP preempt mod_unload modversions aarch64"
+          case "$VM" in
+            "$WANT_RELEASE SMP preempt mod_unload modversions aarch64")
+              echo "  OK      vermagic matches the vendor kernel byte for byte" ;;
+            *)
+              echo "::error::vermagic mismatch -- stock vendor modules would refuse to load"
+              exit 1 ;;
+          esac
 
       - name: Repack boot.img
         run: |
