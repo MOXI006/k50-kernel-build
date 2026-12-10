@@ -74,22 +74,35 @@ jobs:
         run: |
           cd kernel
           set -o pipefail
+          # Note: git apply is deliberately NOT used here. This step runs inside
+          # the checkout of *this* repo, one directory up, and the extracted
+          # kernel tree is untracked, so `git apply` reports success while
+          # writing nothing. patch(1) works on plain files and is verified
+          # afterwards, which is what actually matters.
           apply_patch() {
             local p="$1"
             echo "--- $p"
-            if git apply --check "$p" 2>/dev/null; then
-              git apply "$p" && echo "    applied (git apply, strict)"
-            else
-              echo "    git apply check failed, falling back to patch(1)"
-              patch -p1 --forward < "$p" || { echo "::error::patch failed: $p"; exit 1; }
-              echo "    applied (patch -p1)"
-            fi
+            patch -p1 --forward --no-backup-if-mismatch < "$p" \
+              || { echo "::error::patch failed: $p"; exit 1; }
           }
           apply_patch "../patches/001.GKI-below-6.12-fix_sysvipc_kabi_${{ inputs.sysvipc_patch }}.patch"
           apply_patch "../patches/002.5.10_or_lower_use_android_abi_padding_for_posix_mqueue.patch"
+
           echo "=== post-patch verification ==="
-          grep -n -A4 'ifdef CONFIG_SYSVIPC' include/linux/sched.h | head -12
-          grep -n -A5 'ANDROID_KABI_USE(1, unsigned long mq_bytes)' include/linux/sched/user.h
+          rc=0
+          if grep -q '// struct sysv_sem' include/linux/sched.h; then
+            echo "  OK      sched.h  sysvsem/sysvshm moved into kABI slots"
+          else
+            echo "::error::sched.h was not patched (sysvsem still in place)"; rc=1
+          fi
+          if grep -q 'ANDROID_KABI_USE(1, unsigned long mq_bytes)' include/linux/sched/user.h; then
+            echo "  OK      user.h   mq_bytes moved into kABI slot 1"
+          else
+            echo "::error::user.h was not patched (mq_bytes still in place)"; rc=1
+          fi
+          grep -n -A5 'ifdef CONFIG_SYSVIPC' include/linux/sched.h | head -20 || true
+          grep -n -A5 'ANDROID_KABI_USE(1, unsigned long mq_bytes)' include/linux/sched/user.h || true
+          exit $rc
 
       - name: Configure
         env:
