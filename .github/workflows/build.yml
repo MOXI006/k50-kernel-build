@@ -153,21 +153,30 @@ jobs:
             fail=1
           fi
           grep -q 'buildbot' out/.config && { echo "::error::config still references a buildbot path"; fail=1; } || true
-          echo "=== kernel release string ==="
-          # Do not trust the position of the line in make(1) output (with O= it
-          # also prints "Entering/Leaving directory"), and do not rely on
-          # include/config/kernel.release existing at this point -- grab the one
-          # token that looks like our release string.
-          REL=$(make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                kernelrelease 2>&1 | grep -oE '5\.10\.66[^ ]*' | tail -1)
-          [ -n "$REL" ] || REL="(could not read kernelrelease)"
-          echo "  built   : $REL"
-          echo "  expected: $WANT_RELEASE"
-          [ "$REL" = "$WANT_RELEASE" ] || {
-            echo "::error::kernelrelease mismatch ('$REL' != '$WANT_RELEASE') -- vendor modules will not load"
+          echo "=== version string inputs ==="
+          # Deliberately not asking make for kernelrelease here: at configure
+          # time it can report a bare "5.10.66" because include/config/auto.conf
+          # has not been folded into KERNELRELEASE yet. Check the inputs -- the
+          # final string is verified against the built Image further down.
+          LV=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' out/.config)
+          echo "  CONFIG_LOCALVERSION = $LV"
+          [ "5.10.66$LV" = "$WANT_RELEASE" ] || {
+            echo "::error::LOCALVERSION wrong ('5.10.66$LV' != '$WANT_RELEASE')"
             fail=1
           }
-          [ "$fail" = "0" ] || { echo "::error::required options missing"; exit 1; }
+          if grep -q '^# CONFIG_LOCALVERSION_AUTO is not set' out/.config; then
+            echo "  OK      LOCALVERSION_AUTO off"
+          else
+            echo "::error::LOCALVERSION_AUTO must be off, it would append -g<sha>"
+            fail=1
+          fi
+          if [ -f .scmversion ] && [ ! -s .scmversion ]; then
+            echo "  OK      empty .scmversion in place (blocks the '+' suffix)"
+          else
+            echo "::error::.scmversion missing or non-empty"
+            fail=1
+          fi
+          [ "$fail" = "0" ] || { echo "::error::configuration check failed"; exit 1; }
 
       - name: Build Image.gz
         run: |
