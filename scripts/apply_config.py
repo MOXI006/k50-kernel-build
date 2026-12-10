@@ -41,6 +41,15 @@ FORBIDDEN = ["CFS_BANDWIDTH", "CGROUP_PIDS", "DEVTMPFS_MOUNT"]
 # Turn off the automatic version suffixes so LOCALVERSION is final.
 DISABLE = ["LOCALVERSION_AUTO", "MODULE_SCMVERSION"]
 
+# The vendor config uses CONFIG_LTO_CLANG_FULL. Full LTO is one clang pass over
+# the whole object graph: it needs more memory than the build host has (the
+# runner gets OOM-killed right at the vmlinux.o link) and links serially for
+# close to an hour. The community image that is known to boot on this exact
+# board ships CONFIG_LTO_CLANG_THIN, which keeps CFI working, stays inside the
+# runner's memory and lands the image size between the full-LTO and non-LTO
+# builds. Choosing thin over full is a deliberate, evidence-backed trade.
+LTO_SWITCH = [("LTO_CLANG_THIN", "y"), ("LTO_CLANG_FULL", "n")]
+
 # Not present in the vendor config, but olddefconfig defaults it to y. MTK's
 # printk-to-UART path pokes a UART that the bootloader has not clocked on this
 # device; the first printk can then wedge the bus and the board hangs on the
@@ -116,6 +125,8 @@ def main():
         want.append((n, "n", why))
     for n in CLEAR_STRINGS:
         want.append((n, '""', "exports"))
+    for n, v in LTO_SWITCH:
+        want.append((n, v, "lto"))
     want.append(("LOCALVERSION", f'"{LOCALVERSION}"', "version"))
 
     for name, value, why in want:

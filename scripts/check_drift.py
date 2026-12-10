@@ -25,6 +25,9 @@ INTENDED = {"CONFIG_" + n for n in
             | set(CLEAR_STRINGS)}
 INTENDED |= {"CONFIG_LOCALVERSION", "CONFIG_LOCALVERSION_AUTO"}
 
+# Deliberate: thin LTO instead of the vendor's full LTO, see apply_config.py.
+INTENDED |= {"CONFIG_LTO_CLANG_THIN", "CONFIG_LTO_CLANG_FULL"}
+
 # Pulled in by `select` from the options above; bringing them along is the whole
 # point of enabling those options, not drift.
 AUTO_FOLLOWERS = {
