@@ -194,7 +194,7 @@ jobs:
           sudo fallocate -l 16G "$SWAP" || \
             sudo dd if=/dev/zero of="$SWAP" bs=1M count=16384 status=none
           sudo chmod 600 "$SWAP"
-          sudo mkswap -q "$SWAP"
+          sudo mkswap "$SWAP" >/dev/null
           sudo swapon "$SWAP"
           sudo sysctl -q vm.swappiness=10
           free -g
