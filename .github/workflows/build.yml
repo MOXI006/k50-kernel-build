@@ -183,18 +183,22 @@ jobs:
       - name: Add swap
         run: |
           # The vendor kernel is built with CONFIG_LTO_CLANG_FULL, and the final
-          # "LTO vmlinux.o" link runs clang once over the whole 47 MB object
-          # graph. That needs well over the 16 GB this runner has, and when the
-          # box runs out of memory the runner's own processes get killed (exit
-          # 143, "received a shutdown signal") instead of a clean compiler error.
-          sudo fallocate -l 16G /swapfile || \
-            sudo dd if=/dev/zero of=/swapfile bs=1M count=16384
-          sudo chmod 600 /swapfile
-          sudo mkswap -q /swapfile
-          sudo swapon /swapfile
+          # "LTO vmlinux.o" link runs clang once over the whole object graph.
+          # That needs well over the 16 GB this runner has, and when the box runs
+          # out of memory the runner's own processes get killed (exit 143,
+          # "received a shutdown signal") instead of a clean compiler error.
+          # /swapfile is already taken on these images, hence the /mnt path.
+          SWAP=/mnt/kernel-swap
+          sudo swapoff "$SWAP" 2>/dev/null || true
+          sudo rm -f "$SWAP"
+          sudo fallocate -l 16G "$SWAP" || \
+            sudo dd if=/dev/zero of="$SWAP" bs=1M count=16384 status=none
+          sudo chmod 600 "$SWAP"
+          sudo mkswap -q "$SWAP"
+          sudo swapon "$SWAP"
           sudo sysctl -q vm.swappiness=10
           free -g
-          df -h / | tail -1
+          df -h /mnt | tail -1
 
       - name: Build Image.gz
         run: |
