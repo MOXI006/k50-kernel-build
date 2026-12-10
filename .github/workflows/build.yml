@@ -219,16 +219,21 @@ jobs:
           echo "=== kernel.release ==="
           cat out/include/config/kernel.release
           echo "=== vermagic embedded in Image ==="
-          VM=$(strings out/arch/arm64/boot/Image | grep -m1 -E '^5\.10\.66' || true)
-          echo "  built : $VM"
-          echo "  device: $WANT_RELEASE SMP preempt mod_unload modversions aarch64"
-          case "$VM" in
-            "$WANT_RELEASE SMP preempt mod_unload modversions aarch64")
-              echo "  OK      vermagic matches the vendor kernel byte for byte" ;;
-            *)
-              echo "::error::vermagic mismatch -- stock vendor modules would refuse to load"
-              exit 1 ;;
-          esac
+          # The bare release string appears several times in the image (it is also
+          # embedded as a plain UTS string), and their order shifts with LTO, so
+          # take the first match is wrong. Assert that the full vermagic line --
+          # release plus flags -- is present verbatim.
+          EXPECTED="$WANT_RELEASE SMP preempt mod_unload modversions aarch64"
+          strings out/arch/arm64/boot/Image | grep -F "$WANT_RELEASE" | sort -u | head -5 \
+            | sed 's/^/  found: /'
+          if strings out/arch/arm64/boot/Image | grep -Fq "$EXPECTED"; then
+            echo "  OK      vermagic matches the vendor kernel byte for byte"
+            echo "          $EXPECTED"
+          else
+            echo "::error::vermagic mismatch -- stock vendor modules would refuse to load"
+            echo "::error::expected: $EXPECTED"
+            exit 1
+          fi
 
       - name: Repack boot.img
         run: |
