@@ -118,15 +118,17 @@ jobs:
           cd kernel
           cp ../config/stock_defconfig arch/arm64/configs/k50_stock_defconfig
           echo "=== base defconfig (from device /proc/config.gz) ==="
-          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- k50_stock_defconfig 2>&1 | tail -4
+          make ARCH=arm64 O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- k50_stock_defconfig 2>&1 | tail -4
           FLAG=""
           [ "$RECOMMENDED" = "false" ] && FLAG="--no-recommended"
           python3 ../scripts/apply_config.py out/.config $FLAG
           echo "=== olddefconfig (resolves dependencies) ==="
-          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig 2>&1 | tail -6
+          make ARCH=arm64 O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig 2>&1 | tail -6
           # Belt and braces for the release string: with an empty .scmversion the
           # scm probe yields nothing, so no "+" suffix can appear.
           : > .scmversion
+          echo "=== drift gate: anything else changed by olddefconfig? ==="
+          python3 ../scripts/check_drift.py ../config/stock_defconfig out/.config
 
       - name: Verify configuration
         run: |
@@ -184,7 +186,7 @@ jobs:
           export PATH="$PWD/clang/bin:$PATH"
           cd kernel
           echo "starting kernel build: $(date -u +%H:%M:%S)"
-          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+          make ARCH=arm64 O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
                -j"$(nproc)" Image.gz 2>&1 | tee build.log
           echo "finished: $(date -u +%H:%M:%S)"
           ls -l out/arch/arm64/boot/Image.gz

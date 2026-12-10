@@ -41,6 +41,12 @@ FORBIDDEN = ["CFS_BANDWIDTH", "CGROUP_PIDS", "DEVTMPFS_MOUNT"]
 # Turn off the automatic version suffixes so LOCALVERSION is final.
 DISABLE = ["LOCALVERSION_AUTO", "MODULE_SCMVERSION"]
 
+# Not present in the vendor config, but olddefconfig defaults it to y. MTK's
+# printk-to-UART path pokes a UART that the bootloader has not clocked on this
+# device; the first printk can then wedge the bus and the board hangs on the
+# splash screen with no output at all. Stock runs without it, so we do too.
+DISABLE += ["MTK_PRINTK_UART_CONSOLE"]
+
 # The stock config was generated on Xiaomi's buildbot and asks genksyms to trim
 # exports down to a whitelist file that only exists on that machine
 # (/buildbot/src/.../abi_symbollist.raw) -- the build dies in autoksyms.h.
