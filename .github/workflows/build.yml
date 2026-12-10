@@ -1,0 +1,189 @@
+name: Build K50 kernel (Droidspaces)
+
+# Builds a Redmi K50 (rubens / MT6895) 5.10.66 kernel with the options
+# Droidspaces needs, starting from the device's own vendor config so the
+# exported symbol CRCs stay put and stock vendor modules keep loading.
+#
+# Output: boot-k50-droidspaces.img -- flash to boot_a with fastboot.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sysvipc_patch:
+        description: 'SYSVIPC kABI patch variant (try another if the device bootloops)'
+        required: true
+        default: '6_7_8'
+        type: choice
+        options:
+          - '6_7_8'
+          - '3_4_5'
+          - '1_2_3'
+      recommended:
+        description: 'Enable the optional-but-recommended extras (NAT66, MACVLAN, UFW, IP_SET)'
+        required: true
+        default: true
+        type: boolean
+
+env:
+  KERNEL_TARBALL: https://codeload.github.com/MiCode/Xiaomi_Kernel_OpenSource/tar.gz/refs/heads/rubens-s-oss
+  CLANG_REPO: https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b
+  WANT_RELEASE: 5.10.66-android12-9-00001-gd262b276948e-ab8291727
+
+jobs:
+  build:
+    # ubuntu-22.04, not 24.04: the AOSP clang prebuilt needs libtinfo5,
+    # which was dropped from 24.04.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison flex libssl-dev libelf-dev build-essential \
+            device-tree-compiler cpio rsync zstd xxd \
+            gcc-aarch64-linux-gnu python-is-python3
+          # clang-r416183b links against the ncurses5 tinfo library
+          sudo apt-get install -y -qq libtinfo5 libncurses5 || \
+            echo "::warning::libtinfo5 not available, clang may fail to start"
+          echo "nproc=$(nproc)  mem=$(free -g | awk '/Mem:/{print $2}')GB"
+
+      - name: Fetch kernel source
+        run: |
+          echo "downloading rubens-s-oss tarball..."
+          curl -sSL --retry 3 --max-time 900 -o kernel.tar.gz "$KERNEL_TARBALL"
+          ls -lh kernel.tar.gz
+          mkdir -p kernel
+          tar -xzf kernel.tar.gz -C kernel --strip-components=1
+          rm kernel.tar.gz
+          echo "source size: $(du -sh kernel | cut -f1)"
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' kernel/Makefile
+
+      - name: Fetch AOSP clang
+        run: |
+          git clone --depth=1 --quiet "$CLANG_REPO" clang
+          rm -rf clang/.git
+          echo "clang size: $(du -sh clang | cut -f1)"
+          ./clang/bin/clang --version | head -3
+
+      - name: Apply kABI patches
+        run: |
+          cd kernel
+          set -o pipefail
+          apply_patch() {
+            local p="$1"
+            echo "--- $p"
+            if git apply --check "$p" 2>/dev/null; then
+              git apply "$p" && echo "    applied (git apply, strict)"
+            else
+              echo "    git apply check failed, falling back to patch(1)"
+              patch -p1 --forward < "$p" || { echo "::error::patch failed: $p"; exit 1; }
+              echo "    applied (patch -p1)"
+            fi
+          }
+          apply_patch "../patches/001.GKI-below-6.12-fix_sysvipc_kabi_${{ inputs.sysvipc_patch }}.patch"
+          apply_patch "../patches/002.5.10_or_lower_use_android_abi_padding_for_posix_mqueue.patch"
+          echo "=== post-patch verification ==="
+          grep -n -A4 'ifdef CONFIG_SYSVIPC' include/linux/sched.h | head -12
+          grep -n -A5 'ANDROID_KABI_USE(1, unsigned long mq_bytes)' include/linux/sched/user.h
+
+      - name: Configure
+        env:
+          RECOMMENDED: ${{ inputs.recommended }}
+        run: |
+          set -o pipefail
+          export PATH="$PWD/clang/bin:$PATH"
+          cd kernel
+          cp ../config/stock_defconfig arch/arm64/configs/k50_stock_defconfig
+          echo "=== base defconfig (from device /proc/config.gz) ==="
+          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- k50_stock_defconfig 2>&1 | tail -4
+          FLAG=""
+          [ "$RECOMMENDED" = "false" ] && FLAG="--no-recommended"
+          python3 ../scripts/apply_config.py out/.config $FLAG
+          echo "=== olddefconfig (resolves dependencies) ==="
+          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig 2>&1 | tail -6
+
+      - name: Verify configuration
+        run: |
+          cd kernel
+          echo "=== [MUST HAVE] Droidspaces options ==="
+          fail=0
+          for o in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS DEVTMPFS NETFILTER_XT_MATCH_ADDRTYPE; do
+            line=$(grep -E "^(CONFIG_$o=|# CONFIG_$o is not set)" out/.config || true)
+            case "$line" in
+              CONFIG_$o=y) echo "  OK      $o" ;;
+              *) echo "  MISSING $o  ($line)"; fail=1 ;;
+            esac
+          done
+          echo "=== must stay OFF (would move kABI) ==="
+          for o in CFS_BANDWIDTH CGROUP_PIDS; do
+            line=$(grep -E "^(CONFIG_$o=|# CONFIG_$o is not set)" out/.config || echo "(absent)")
+            echo "  $o: $line"
+          done
+          echo "=== kernel release string ==="
+          REL=$(make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease 2>/dev/null | tail -1)
+          echo "  built   : $REL"
+          echo "  expected: $WANT_RELEASE"
+          [ "$REL" = "$WANT_RELEASE" ] || echo "::error::version string mismatch, vendor modules will not load"
+          [ "$fail" = "0" ] || { echo "::error::required options missing"; exit 1; }
+
+      - name: Build Image.gz
+        run: |
+          set -o pipefail
+          export PATH="$PWD/clang/bin:$PATH"
+          cd kernel
+          echo "starting kernel build: $(date -u +%H:%M:%S)"
+          make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+               -j"$(nproc)" Image.gz 2>&1 | tee build.log
+          echo "finished: $(date -u +%H:%M:%S)"
+          ls -l out/arch/arm64/boot/Image.gz
+
+      - name: Verify vermagic
+        run: |
+          cd kernel
+          echo "=== kernel.release ==="
+          cat out/include/config/kernel.release
+          echo "=== vermagic embedded in Image ==="
+          strings out/arch/arm64/boot/Image | grep -m1 -E '^5\.10\.66' || echo "(not found)"
+          echo "=== compare against device: $WANT_RELEASE ==="
+
+      - name: Repack boot.img
+        run: |
+          mkdir -p artifacts
+          cd kernel
+          python3 ../scripts/repack_boot.py \
+            ../boot/stock-boot.img \
+            out/arch/arm64/boot/Image.gz \
+            ../artifacts/boot-k50-droidspaces.img
+          cp out/arch/arm64/boot/Image.gz ../artifacts/Image.gz
+          cp out/.config ../artifacts/config-built.txt
+          cp build.log ../artifacts/build.log || true
+          ls -lh ../artifacts
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: k50-droidspaces-boot-${{ inputs.sysvipc_patch }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          {
+            echo "## K50 kernel build"
+            echo
+            echo "| item | value |"
+            echo "|---|---|"
+            echo "| target release | \`$WANT_RELEASE\` |"
+            echo "| SYSVIPC patch | \`${{ inputs.sysvipc_patch }}\` |"
+            echo "| recommended extras | ${{ inputs.recommended }} |"
+            echo "| boot.img size | $(stat -c%s artifacts/boot-k50-droidspaces.img 2>/dev/null || echo n/a) B |"
+            echo "| kernel size | $(stat -c%s artifacts/Image.gz 2>/dev/null || echo n/a) B |"
+            echo
+            echo "Flash with \`fastboot flash boot_a boot-k50-droidspaces.img\`."
+          } >> "$GITHUB_STEP_SUMMARY"
