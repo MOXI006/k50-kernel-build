@@ -137,6 +137,14 @@ jobs:
             line=$(grep -E "^(CONFIG_$o=|# CONFIG_$o is not set)" out/.config || echo "(absent)")
             echo "  $o: $line"
           done
+          echo "=== exports ==="
+          if grep -q '^# CONFIG_TRIM_UNUSED_KSYMS is not set' out/.config; then
+            echo "  OK      TRIM_UNUSED_KSYMS off (all EXPORT_SYMBOL kept for vendor modules)"
+          else
+            echo "::error::TRIM_UNUSED_KSYMS still on -- unused exports get dropped and vendor modules break"
+            fail=1
+          fi
+          grep -q 'buildbot' out/.config && { echo "::error::config still references a buildbot path"; fail=1; } || true
           echo "=== kernel release string ==="
           REL=$(make ARCH=arm64 O=out LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease 2>/dev/null | tail -1)
           echo "  built   : $REL"

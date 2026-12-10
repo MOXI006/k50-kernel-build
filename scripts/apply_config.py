@@ -41,6 +41,16 @@ FORBIDDEN = ["CFS_BANDWIDTH", "CGROUP_PIDS", "DEVTMPFS_MOUNT"]
 # Turn off the automatic version suffixes so LOCALVERSION is final.
 DISABLE = ["LOCALVERSION_AUTO", "MODULE_SCMVERSION"]
 
+# The stock config was generated on Xiaomi's buildbot and asks genksyms to trim
+# exports down to a whitelist file that only exists on that machine
+# (/buildbot/src/.../abi_symbollist.raw) -- the build dies in autoksyms.h.
+# Turning the trim off is also the *correct* setting for us: with it on, any
+# symbol that only an out-of-tree vendor module uses counts as "unused" and gets
+# unexported, so wlan/audio/camera modules would fail to resolve their symbols.
+# Leaving every EXPORT_SYMBOL in place moves no struct layout and no CRC.
+DISABLE += ["TRIM_UNUSED_KSYMS"]
+CLEAR_STRINGS = ["UNUSED_KSYMS_WHITELIST"]
+
 
 def read(path):
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -96,7 +106,10 @@ def main():
     for n in FORBIDDEN:
         want.append((n, "n", "forbidden"))
     for n in DISABLE:
-        want.append((n, "n", "version"))
+        why = "exports" if n in ("TRIM_UNUSED_KSYMS",) else "version"
+        want.append((n, "n", why))
+    for n in CLEAR_STRINGS:
+        want.append((n, '""', "exports"))
     want.append(("LOCALVERSION", f'"{LOCALVERSION}"', "version"))
 
     for name, value, why in want:
@@ -104,7 +117,8 @@ def main():
         set_opt(name, value)
         note(f"{name} [{why}]", before, value)
 
-    # Make sure LOCALVERSION_AUTO cannot sneak back in.
+    # Make sure LOCALVERSION_AUTO cannot sneak back in (kept out of the
+    # change log above: it is already reported once).
     for n in DISABLE:
         set_opt(n, "n")
 
